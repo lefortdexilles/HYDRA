@@ -1,0 +1,117 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HYDRA — Budget</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f9;color:#142c42;font:15px system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:30px 22px}header{border-bottom:1px solid #cbd5e1;padding-bottom:18px}h1{font-size:32px;letter-spacing:5px;margin:0}p{line-height:1.5;margin:8px 0}.muted{color:#52677b;font-size:13px}.filters,.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:20px 0}label{display:block;font-weight:600;font-size:13px}select,button,input{font:inherit}select,button{padding:9px 12px;border:1px solid #aebdcc;border-radius:7px;background:white;color:#142c42}select{width:100%;margin-top:5px}button{cursor:pointer}button:hover{background:#e5f1fb}.panel,.stat{background:white;border:1px solid #d6e0e9;border-radius:12px;padding:18px}.stat strong{display:block;font-size:25px;margin-top:8px;font-variant-numeric:tabular-nums}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}svg{width:100%;height:auto;display:block}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:9px;border-bottom:1px solid #e0e8ef}td:last-child,th:last-child{text-align:right}h2{font-size:18px;margin:0 0 12px}.scroll{overflow:auto}#status{min-height:22px}button:focus-visible,select:focus-visible{outline:3px solid #1683b9} @media(max-width:600px){main{padding:15px}.stat strong{font-size:20px}.panel{padding:10px}}
+</style><main><header><h1>HYDRA</h1><p>Visualisation hydraulique des ressources budgétaires</p><div class="muted">PROTOTYPE · DONNÉES FICTIVES · M€</div></header><div class="filters" id="filters"></div><div class="stats"><div class="stat">Enveloppe de référence<strong id="total">—</strong></div><div class="stat">Crédits sélectionnés<strong id="selected">—</strong></div><div class="stat">Crédits hors sélection<strong id="remaining">—</strong></div><div class="stat">Part sélectionnée<strong id="share">—</strong></div></div><section class="panel"><h2>Extraction et ventilation de l'enveloppe</h2><p class="muted" id="scope"></p><svg id="chart" viewBox="0 0 1100 660" role="img" aria-label="Réservoirs de sélection et répartition vers trois métiers"></svg><p id="allocation" class="muted"></p><div id="legend" style="display:flex;flex-wrap:wrap;gap:14px;margin:12px 0"></div><div class="scroll"><table><thead><tr><th>Nature</th><th>Hors sélection</th><th>Sélection (solde)</th><th>M1</th><th>M2</th><th>M3</th></tr></thead><tbody id="composition"></tbody></table></div><div class="actions"><button id="distribute">Recalculer la ventilation</button><button id="replay">Rejouer le transfert</button><button id="reset">Réinitialiser</button><label>Vitesse <select id="speed"><option value="1">Normale</option><option value="0.5">Lente</option><option value="2">Rapide</option></select></label><label><input id="motion" type="checkbox" checked> Animation</label></div><p id="status" class="muted" role="status" aria-live="polite"></p></section><section class="panel" style="margin-top:18px"><h2>Ventilation de la sélection</h2><label>Regrouper par <select id="group" style="max-width:240px"><option value="zone">Zone</option><option value="programme">Programme</option><option value="nature">Nature</option><option value="metier">Métier</option></select></label><svg id="bars" role="img" aria-label="Ventilation en barres"></svg><div class="scroll"><table><thead><tr><th>Catégorie</th><th>Montant</th></tr></thead><tbody id="rows"></tbody></table></div></section><p class="muted">Les transferts représentent une sélection statistique, non un mouvement comptable. Chaque jauge est graduée en pourcentage de l’enveloppe annuelle. Les réservoirs métiers sont graphiquement plus compacts : comparer les graduations et non les surfaces.</p><p id="error" role="alert"></p></main>
+<script src="d3.min.js"></script>
+<script id="budget-data" type="application/json">null</script><script>
+'use strict';
+if(!window.d3){document.getElementById('error').textContent='D3.js indisponible : vérifiez la connexion ou utilisez une copie locale de la bibliothèque.';}else{
+const zones=['Afrique','Europe','Asie','Amériques','Moyen-Orient'], programmes=['105','151','185'], natures=['Personnel','Fonctionnement','Intervention'];
+const weightsZ=[28,35,19,12,6],weightsP=[50,20,30],weightsN=[55,25,20];
+const demoBase=[2025,2026,2027].flatMap((annee,i)=>zones.flatMap((zone,z)=>programmes.flatMap((programme,p)=>natures.map((nature,n)=>({annee,zone,programme,nature,montant:(1000+i*100)*weightsZ[z]*weightsP[p]*weightsN[n]}))))); // amounts in euros, weights product / 1e6 × budget M€
+const metiers=['M1','M2','M3'];
+const shares=[[.50,.30,.20],[.25,.45,.30],[.20,.30,.50]];
+const demo=demoBase.flatMap(d=>metiers.map((metier,i)=>({...d,metier,montant:d.montant*shares[natures.indexOf(d.nature)][i]})));
+const data=JSON.parse(document.getElementById('budget-data').textContent)??demo;
+const fields=[['annee','Exercice'],['zone','Zone géographique'],['programme','Programme LOLF'],['nature','Nature de dépense']];
+const fmt=v=>new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2}).format(v/1e6)+' M€';const pct=v=>new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1}).format(v);
+const $=id=>document.getElementById(id); const controls={};
+fields.forEach(([key,label])=>{const l=d3.select('#filters').append('label').text(label);const s=l.append('select').attr('aria-label',label);controls[key]=s.node();if(key!=='annee')s.append('option').attr('value','').text('Tous');s.selectAll('option.item').data([...new Set(data.map(d=>String(d[key])))].sort()).join('option').attr('class','item').attr('value',d=>d).text(d=>d);s.on('change',()=>update(key==='annee'));});controls.annee.value=String(Math.max(...data.map(d=>Number(d.annee))));if([...controls.zone.options].some(o=>o.value==='Afrique'))controls.zone.value='Afrique';
+const categories=[...new Set([...natures,...data.map(d=>String(d.nature))])].filter(n=>data.some(d=>String(d.nature)===n));
+const palette=['#2563eb','#14b8a6','#f59e0b','#9333ea','#db2777','#64748b'];
+const color=d3.scaleOrdinal().domain([...new Set([...natures,...categories])]).range(palette);
+const legend=d3.select('#legend').selectAll('span').data(categories).join('span').style('display','inline-flex').style('align-items','center').style('gap','7px');legend.append('span').style('background',color).style('width','13px').style('height','13px').style('border-radius','3px');legend.append('span').text(d=>d);
+const compRows=d3.select('#composition').selectAll('tr').data(categories).join('tr');compRows.append('td').text(d=>d).style('color',color);compRows.append('td').attr('class','leftAmount');compRows.append('td').attr('class','rightAmount');metiers.forEach((m,i)=>compRows.append('td').attr('class','m'+i));
+const svg=d3.select('#chart'),defs=svg.append('defs');
+const Y=100,H=230,W=180, X=[100,565];const tank=[];
+X.forEach((x,i)=>{defs.append('clipPath').attr('id','tank'+i).append('rect').attr('x',x).attr('y',Y).attr('width',W).attr('height',H).attr('rx',10);svg.append('rect').attr('x',x).attr('y',Y).attr('width',W).attr('height',H).attr('rx',10).attr('fill','#edf4f8');const layers=svg.append('g').attr('clip-path',`url(#tank${i})`).selectAll('path').data(categories).join('path').attr('fill',color);layers.append('title');svg.append('rect').attr('x',x).attr('y',Y).attr('width',W).attr('height',H).attr('rx',10).attr('stroke','#7893a9').attr('stroke-width',2).attr('fill','none');const ticks=svg.append('g').attr('transform',`translate(${i?x+W+8:x-8},0)`);ticks.call((i?d3.axisRight:d3.axisLeft)(d3.scaleLinear().domain([0,1]).range([Y+H,Y])).tickValues([0,.25,.5,.75,1]).tickFormat(d3.format('.0%'))).attr('color','#64748b');svg.append('text').attr('x',x+W/2).attr('y',Y-75).attr('text-anchor','middle').attr('font-size',19).attr('font-weight',600).text(i?'Sélection':'Hors sélection');const value=svg.append('text').attr('x',x+W/2).attr('y',Y-45).attr('text-anchor','middle').attr('font-size',26).attr('font-weight',600);const ratio=svg.append('text').attr('x',x+W/2).attr('y',Y-22).attr('text-anchor','middle').attr('fill','#52677b');tank.push({x,layers,value,ratio});});
+const pipePath='M280 310 H400 V170 H565';svg.append('path').attr('d',pipePath).attr('fill','none').attr('stroke','#aebdcc').attr('stroke-width',22).attr('stroke-linecap','round');const flowTracks=svg.append('g').selectAll('path').data(categories).join('path').attr('d',pipePath).attr('transform',(_,i)=>`translate(0,${(i-(categories.length-1)/2)*12/Math.max(1,categories.length)})`).attr('fill','none').attr('stroke-width',Math.min(4,12/Math.max(1,categories.length))).attr('stroke-dasharray','9 13').attr('opacity',0);const valve=svg.append('g').attr('transform','translate(400,240)');valve.append('circle').attr('r',17).attr('fill','#344f65').attr('stroke','white').attr('stroke-width',2);const handle=valve.append('path').attr('d','M-12 0 H12').attr('stroke','white').attr('stroke-width',4).attr('stroke-linecap','round');
+// Each tank uses the same percentage denominator; physical heights differ.
+const branches=metiers.map((m,j)=>{
+ const x=350+j*215,y=450,w=180,h=155; // common annual denominator
+ const cx=x+w/2, source=X[1]+W/2, junction=390;
+ const path=`M${source} ${Y+H} V${junction} H${cx} V${y}`;
+ svg.append('path').attr('d',path).attr('fill','none').attr('stroke','#aebdcc').attr('stroke-width',15).attr('stroke-linejoin','round');
+ const tracks=svg.append('g').selectAll('path').data(categories).join('path').attr('d',(_,i)=>{const o=(i-(categories.length-1)/2)*8/categories.length;return `M${source+o} ${Y+H} V${junction+o} H${cx+o} V${y}`;}).attr('fill','none').attr('stroke',color).attr('stroke-width',Math.min(3,8/categories.length)).attr('stroke-dasharray','7 10').attr('opacity',0);
+ svg.append('rect').attr('x',x).attr('y',y).attr('width',w).attr('height',h).attr('fill','#edf4f8');
+ const layers=svg.append('g').selectAll('rect').data(categories).join('rect').attr('x',x).attr('width',w).attr('fill',color);layers.append('title');
+ svg.append('rect').attr('x',x).attr('y',y).attr('width',w).attr('height',h).attr('stroke','#7893a9').attr('fill','none').attr('stroke-width',2);
+ const axis=svg.append('g').attr('transform',`translate(${x+w+5},0)`);
+ const value=svg.append('text').attr('x',x+w/2).attr('y',y+h+23).attr('text-anchor','middle').attr('font-size',15).attr('font-weight',600);
+ return {x,y,w,h,layers,tracks,axis,value,m};
+});
+const zeros=()=>categories.map(()=>0), zeroMatrix=()=>metiers.map(zeros);
+let total=0,target=zeros(),current=zeros(),baseAmounts=zeros(),frame=0,filtered=[],allocated=zeroMatrix(),desired=zeroMatrix(),distributed=false;
+const level=d3.scaleLinear().domain([0,1]).range([Y+H,Y]).clamp(true);
+function amounts(rows){const sums=d3.rollup(rows,v=>d3.sum(v,d=>d.montant),d=>String(d.nature));return categories.map(n=>sums.get(n)||0);}
+function render(values,matrix=allocated){
+ current=values.slice();allocated=matrix.map(a=>a.slice());
+ const remaining=baseAmounts.map((v,i)=>Math.max(0,v-current[i]));
+ const balance=current.map((v,i)=>Math.max(0,v-d3.sum(allocated,a=>a[i])));const vals=[remaining,balance];
+ tank.forEach((t,j)=>{const a=vals[j];let cumulative=0;t.layers.attr('d',(_,i)=>{const bottom=level(total?cumulative/total:0);cumulative+=a[i];const top=level(total?cumulative/total:0);return a[i]>0?`M${t.x},${top} H${t.x+W} V${bottom} H${t.x} Z`:'';});t.layers.select('title').text((n,i)=>`${n} : ${fmt(a[i])}`);t.value.text(fmt(d3.sum(a)));t.ratio.text(pct(total?d3.sum(a)/total:0));});
+ const metierMax = Math.max(
+    d3.max(desired, a => d3.sum(a)) || 0,
+    d3.max(allocated, a => d3.sum(a)) || 0,
+    1
+);
+
+branches.forEach((b, j) => {
+
+    let cum = 0;
+    const a = allocated[j];
+
+    const metierScale = d3.scaleLinear()
+        .domain([0, metierMax])
+        .range([0, b.h]);
+
+    b.layers
+        .attr('y', (_, i) => {
+            cum += a[i];
+            return b.y + b.h - metierScale(cum);
+        })
+        .attr('height', (_, i) => metierScale(a[i]));
+
+    b.layers.select('title')
+        .text((n, i) => `${n} : ${fmt(a[i])}`);
+
+    b.value.text(`${b.m} · ${fmt(d3.sum(a))}`);
+
+    b.axis.call(
+        d3.axisRight(
+            d3.scaleLinear()
+                .domain([0, metierMax])
+                .range([b.y + b.h, b.y])
+        )
+        .ticks(4)
+        .tickFormat(v => fmt(v))
+    ).attr('color', '#64748b');
+
+}); 
+ const sum=d3.sum(current);$('selected').textContent=fmt(sum);$('remaining').textContent=fmt(total-sum);$('share').textContent=pct(total?sum/total:0);
+ compRows.select('.leftAmount').text((_,i)=>fmt(remaining[i]));compRows.select('.rightAmount').text((_,i)=>fmt(balance[i]));metiers.forEach((m,j)=>compRows.select('.m'+j).text((_,i)=>fmt(allocated[j][i])));
+ $('allocation').textContent=`Solde sélection : ${fmt(d3.sum(balance))} · Ventilé : ${fmt(d3.sum(allocated,a=>d3.sum(a)))} · Total conservé : ${fmt(total)}`;
+}
+function animate(to,from=current,toMatrix=zeroMatrix(),fromMatrix=allocated,done=()=>{}){
+ cancelAnimationFrame(frame);from=from.slice();to=to.slice();fromMatrix=fromMatrix.map(a=>a.slice());toMatrix=toMatrix.map(a=>a.slice());
+ const delta=to.map((v,i)=>v-from[i]);const md=toMatrix.map((a,j)=>a.map((v,i)=>v-fromMatrix[j][i]));
+ const duration=$('motion').checked&&!matchMedia('(prefers-reduced-motion: reduce)').matches?1500/Number($('speed').value):0;
+ const start=performance.now();const f=from.map((v,i)=>d3.interpolateNumber(v,to[i]));const mf=fromMatrix.map((a,j)=>a.map((v,i)=>d3.interpolateNumber(v,toMatrix[j][i])));
+ flowTracks.attr('stroke',color);
+ function tick(now){const t=duration?Math.min(1,(now-start)/duration):1,k=d3.easeCubicInOut(t);render(f.map(fn=>fn(k)),mf.map(a=>a.map(fn=>fn(k))));flowTracks.attr('opacity',(_,i)=>t<1&&delta[i]!==0?1:0).attr('stroke-dashoffset',(_,i)=>-Math.sign(delta[i])*(now-start)/12);branches.forEach((b,j)=>b.tracks.attr('opacity',(_,i)=>t<1&&md[j][i]!==0?1:0).attr('stroke-dashoffset',(_,i)=>-Math.sign(md[j][i])*(now-start)/12));handle.attr('transform',t<1?'rotate(90)':'rotate(0)');if(t<1)frame=requestAnimationFrame(tick);else{render(to,toMatrix);$('status').textContent=`Sélection : ${fmt(d3.sum(to))} sur ${fmt(total)} · ${filtered.length} lignes.`;done();}}
+ render(from,fromMatrix);frame=requestAnimationFrame(tick);
+}
+function distribute(){distributed=true;animate(target,current,desired,allocated);}
+function extract(replay=false){
+ distributed=false;
+ cancelAnimationFrame(frame);
+ if(replay){render(zeros(),zeroMatrix());}
+ const next=()=>animate(target,current,zeroMatrix(),zeroMatrix(),distribute);
+ // Return existing allocations before changing the selected volume.
+ if(d3.sum(allocated,a=>d3.sum(a))>0){
+   animate(current,current,zeroMatrix(),allocated,next);
+ }else{next();}
+}
+function breakdown(){const key=$('group').value;const groups=d3.rollups(filtered,v=>d3.sum(v,d=>d.montant),d=>String(d[key])).sort((a,b)=>b[1]-a[1]);const b=d3.select('#bars');b.selectAll('*').remove();const h=Math.max(50,groups.length*34+15);b.attr('viewBox',`0 0 700 ${h}`);const scale=d3.scaleLinear().domain([0,d3.max(groups,d=>d[1])||1]).range([0,420]);const g=b.selectAll('g').data(groups).join('g').attr('transform',(d,i)=>`translate(0,${i*34+8})`);g.append('text').attr('x',0).attr('y',17).attr('font-size',13).text(d=>d[0]);g.append('rect').attr('x',150).attr('width',d=>scale(d[1])).attr('height',23).attr('rx',3).attr('fill',d=>key==='nature'?color(d[0]):'#168ac1');g.append('text').attr('x',690).attr('y',17).attr('text-anchor','end').attr('font-size',13).text(d=>fmt(d[1]));const rows=d3.select('#rows').selectAll('tr').data(groups).join('tr');rows.selectAll('td').data(d=>[d[0],fmt(d[1])]).join('td').text(d=>d);}
+function update(yearChanged=false){const base=data.filter(d=>String(d.annee)===controls.annee.value);total=d3.sum(base,d=>d.montant);filtered=base.filter(d=>fields.slice(1).every(([k])=>!controls[k].value||String(d[k])===controls[k].value));baseAmounts=amounts(base);target=amounts(filtered);desired=metiers.map(m=>amounts(filtered.filter(d=>d.metier===m)));if(yearChanged){current=zeros();allocated=zeroMatrix();}$('total').textContent=fmt(total);$('scope').textContent=`Référence : exercice ${controls.annee.value} · `+fields.slice(1).map(([k,l])=>`${l} : ${controls[k].value||'Tous'}`).join(' · ');$('status').textContent='Calcul de la sélection…';breakdown();extract();}
+$('distribute').onclick=()=>extract();$('replay').onclick=()=>extract(true);$('reset').onclick=()=>{fields.slice(1).forEach(([k])=>controls[k].value='');update();};$('group').onchange=breakdown;$('motion').checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;$('motion').onchange=()=>extract();update(true);
+}
+</script></html>
